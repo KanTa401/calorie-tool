@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>熱量登記小工具</title>
+  <style>
+    body{font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;max-width:1100px;margin:20px auto;padding:0 12px;}
+    .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+    input,button,select{padding:10px;font-size:16px}
+    button{cursor:pointer}
+    .card{border:1px solid #ddd;border-radius:10px;padding:12px;margin:12px 0}
+    table{width:100%;border-collapse:collapse}
+    th,td{border-bottom:1px solid #eee;padding:8px;text-align:left}
+    .muted{color:#666}
+    .big{font-size:22px;font-weight:700}
+  </style>
+</head>
+<body>
+  <h2>熱量登記</h2>
+
+  <div class="card">
+    <div class="row">
+      <label>日期：</label>
+      <input id="date" type="date" />
+      <span class="muted">（用來對應你每日總表）</span>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <input id="q" placeholder="輸入：熱狗 / 魚板 / ..." style="flex:1;min-width:260px" />
+      <button id="search">搜尋</button>
+    </div>
+    <div id="results" class="muted" style="margin-top:10px"></div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <div>
+        <div class="muted">今日總熱量</div>
+        <div class="big" id="total">0 kcal</div>
+      </div>
+      <div class="row">
+        <button id="refresh">刷新</button>
+        <a href="/api/export"><button>匯出Excel</button></a>
+      </div>
+    </div>
+    <h3 style="margin-top:14px">今日明細</h3>
+    <table>
+      <thead>
+        <tr><th>類型</th><th>名稱</th><th>單位</th><th>份數</th><th>kcal/份</th><th>小計</th></tr>
+      </thead>
+      <tbody id="items"></tbody>
+    </table>
+
+    <div style="margin-top:12px">
+      <div class="muted">檢討及備註</div>
+      <div class="row">
+        <input id="note" placeholder="例如：中午甘蔗雞飯爆卡主因..." style="flex:1;min-width:280px" />
+        <button id="saveNote">儲存備註</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>從 Excel 匯入食物庫（第一次用才需要）</h3>
+    <div class="muted">你的欄位請是：類型 / 名稱 / 分量單位 / 熱量(kcal)</div>
+    <div class="row" style="margin-top:10px">
+      <input id="xlsx" type="file" accept=".xlsx" />
+      <button id="import">匯入</button>
+      <span id="importMsg" class="muted"></span>
+    </div>
+  </div>
+
+<script>
+const API = (p) => `http://localhost:3000${p}`;
+
+const $ = (id) => document.getElementById(id);
+
+function todayLocalISO() {
+  const d = new Date();
+  const tz = d.getTimezoneOffset() * 60000;
+  return new Date(d - tz).toISOString().slice(0,10);
+}
+
+$("date").value = todayLocalISO();
+
+async function searchFoods() {
+  const q = $("q").value.trim();
+  const res = await fetch(API(`/api/foods?q=${encodeURIComponent(q)}`));
+  const foods = await res.json();
+
+  if (!foods.length) {
+    $("results").innerHTML = `
+      找不到「${q}」。
+      <button onclick="openAdd('${q.replace(/'/g,"&#39;")}')">新增到資料庫</button>
+    `;
+    return;
+  }
+
+  const rows = foods.map(f => `
+    <div class="row" style="margin:6px 0">
+      <div style="flex:1">
+        <b>${f.name}</b> <span class="muted">(${f.type} / ${f.unit} / ${f.kcal} kcal)</span>
+      </div>
+      <input id="qty_${f.id}" type="number" step="0.5" value="1" style="width:90px" />
+      <button onclick="addToToday(${f.id})">加入今日</button>
+    </div>
+  `).join("");
+
+  $("results").innerHTML = rows;
+}
+
+async function addToToday(foodId) {
+  const date = $("date").value;
+  const qty = Number($(`qty_${foodId}`).value || 1);
+  await fetch(API(`/api/logs/${date}/items`), {
+    method:"POST",
+    headers:{ "Content-Type":"application/json" },
+    body: JSON.stringify({ food_id: foodId, qty })
+  });
+  await loadToday();
+}
+
+async function loadToday() {
+  const date = $("date").value;
+  const res = await fetch(API(`/api/logs/${date}`));
+  const data = await res.json();
+  $("total").textContent = `${data.total_kcal} kcal`;
+  $("note").value = data.note ?? "";
+
+  $("items").innerHTML = (data.items ?? []).map(it => `
+    <tr>
+      <td>${it.type}</td>
+      <td>${it.name}</td>
+      <td>${it.unit}</td>
+      <td>${it.qty}</td>
+      <td>${it.kcal_each}</td>
+      <td>${Math.round(it.kcal_total)}</td>
+    </tr>
+  `).join("") || `<tr><td colspan="6" class="muted">今天還沒加入食物</td></tr>`;
+}
+
+function openAdd(prefillName) {
+  const name = prompt("名稱", prefillName || "");
+  if (!name) return;
+  const type = prompt("類型 (例：7-11 / 自訂)", "自訂") || "自訂";
+  const unit = prompt("分量單位 (例：1個 / 1支 / 100g)", "1份") || "1份";
+  const kcal = prompt("熱量(kcal)（抓高位）", "");
+  if (!kcal) return;
+
+  fetch(API("/api/foods"), {
+    method:"POST",
+    headers:{ "Content-Type":"application/json" },
+    body: JSON.stringify({ type, name, unit, kcal: Number(kcal) })
+  })
+  .then(r => r.json())
+  .then(async (x) => {
+    $("q").value = name;
+    await searchFoods();
+  });
+}
+
+async function saveNote() {
+  const date = $("date").value;
+  const note = $("note").value;
+  await fetch(API(`/api/logs/${date}/note`), {
+    method:"POST",
+    headers:{ "Content-Type":"application/json" },
+    body: JSON.stringify({ note })
+  });
+  await loadToday();
+}
+
+async function importFoods() {
+  const file = $("xlsx").files[0];
+  if (!file) return;
+
+  const fd = new FormData();
+  fd.append("file", file);
+
+  $("importMsg").textContent = "匯入中...";
+  const res = await fetch(API("/api/import/foods"), { method:"POST", body: fd });
+  const data = await res.json();
+  $("importMsg").textContent = `完成：新增 ${data.inserted} / 更新 ${data.updated} / 略過 ${data.skipped}`;
+}
+
+$("search").onclick = searchFoods;
+$("refresh").onclick = loadToday;
+$("date").onchange = loadToday;
+$("saveNote").onclick = saveNote;
+$("import").onclick = importFoods;
+
+loadToday();
+</script>
+</body>
+</html>
